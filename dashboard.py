@@ -17,9 +17,13 @@ WMO_CODES = {
     1: "🌤️ Mostly Clear", 2: "⛅ Partly Cloudy", 3: "☁️ Overcast",
     45: "🌫️ Foggy", 48: "🌫️ Foggy",
     51: "🌦️ Light Drizzle", 53: "🌦️ Drizzle", 55: "🌧️ Heavy Drizzle",
+    56: "🌦️ Light Freezing Drizzle", 57: "🌦️ Heavy Freezing Drizzle",
     61: "🌧️ Light Rain", 63: "🌧️ Moderate Rain", 65: "🌧️ Heavy Rain",
+    66: "🌧️ Light Freezing Rain", 67: "🌧️ Heavy Freezing Rain",
+    71: "🌨️ Light Snow", 73: "🌨️ Moderate Snow", 75: "🌨️ Heavy Snow", 77: "🌨️ Snow Grains",
     80: "🌦️ Showers", 81: "🌧️ Heavy Showers", 82: "⛈️ Violent Showers",
-    95: "⛈️ Thunderstorm"
+    85: "🌨️ Light Snow Showers", 86: "🌨️ Heavy Snow Showers",
+    95: "⛈️ Thunderstorm", 96: "⛈️ Thunderstorm + Hail", 97: "⛈️ Heavy Thunderstorm", 99: "⛈️ Thunderstorm + Heavy Hail",
 }
 
 # --- CUSTOM CSS FOR HIGH CONTRAST & CLEAN LAYOUT ---
@@ -122,20 +126,39 @@ st.markdown(
 
 # --- DATA FETCHING FUNCTIONS ---
 
+def _safe_first(arr, default=0):
+    """Return first item of a list, treating None / missing as default. Open-Meteo can return nulls."""
+    if not arr:
+        return default
+    val = arr[0]
+    return default if val is None else val
+
 @st.cache_data(ttl=900)
 def get_melbourne_weather():
     """Fetches real-time weather and 7-day forecast from Open-Meteo API."""
-    url = (
-        "https://api.open-meteo.com/v1/forecast?"
-        "latitude=-37.814&longitude=144.9633"
-        "&current_weather=true"
-        "&daily=weathercode,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max"
-        "&timezone=Australia%2FMelbourne"
-    )
+    # FIX: Use modern param names.
+    # OLD (broken): current_weather=true + daily=weathercode,...
+    # NEW: current=temperature_2m,weather_code,... + daily=weather_code,...
+    # The old names make Open-Meteo return HTTP 400:
+    # {"error": true, "reason": "Cannot initialize WeatherVariable from invalid String value ..."}
+    # which raise_for_status() turned into {"error": ...} -> UI showed "Could not load weather data."
+    url = "https://api.open-meteo.com/v1/forecast"
+    params = {
+        "latitude": -37.814,
+        "longitude": 144.9633,
+        "current": "temperature_2m,weather_code,apparent_temperature,relative_humidity_2m",
+        "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max",
+        "timezone": "Australia/Melbourne",
+        "forecast_days": 7,
+    }
     try:
-        response = requests.get(url, timeout=10)
+        response = requests.get(url, params=params, timeout=10)
         response.raise_for_status()
-        return response.json()
+        data = response.json()
+        # Open-Meteo also returns {"error": true, "reason": "..."} on bad params
+        if data.get("error"):
+            return {"error": data.get("reason", "Open-Meteo API error")}
+        return data
     except Exception as e:
         return {"error": str(e)}
 
@@ -256,12 +279,15 @@ with col1:
     weather_data = get_melbourne_weather()
     
     if "error" not in weather_data:
-        current = weather_data.get("current_weather", {})
+        # FIX: New API returns "current", not "current_weather"
+        # and "temperature_2m", not "temperature"
+        current = weather_data.get("current", {})
         daily = weather_data.get("daily", {})
         
-        temp = current.get("temperature", "--")
-        rain_chance_today = daily.get("precipitation_probability_max", [0])[0]
-        rain_sum_today = daily.get("precipitation_sum", [0])[0]
+        temp = current.get("temperature_2m", "--")
+        # FIX: precipitation_probability_max can be [None, ...] -> coerce None to 0
+        rain_chance_today = _safe_first(daily.get("precipitation_probability_max"), 0)
+        rain_sum_today = _safe_first(daily.get("precipitation_sum"), 0)
         
         # High-Contrast Custom HTML Cards for Metrics
         st.markdown(
@@ -306,12 +332,15 @@ with col1:
         for i in range(len(daily.get("time", []))):
             date_obj = datetime.strptime(daily["time"][i], "%Y-%m-%d")
             day_name = "Today" if i == 0 else date_obj.strftime("%a %d %b")
-            code = daily["weathercode"][i]
+            # FIX: key is now "weather_code", not "weathercode"
+            code = daily.get("weather_code", [None] * len(daily.get("time", [])))[i]
             condition = WMO_CODES.get(code, "Clear")
             min_temp = daily["temperature_2m_min"][i]
             max_temp = daily["temperature_2m_max"][i]
-            rain_prob = daily["precipitation_probability_max"][i]
-            rain_mm = daily["precipitation_sum"][i]
+            rain_prob = daily.get("precipitation_probability_max", [0] * len(daily.get("time", [])))[i]
+            rain_prob = 0 if rain_prob is None else rain_prob
+            rain_mm = daily.get("precipitation_sum", [0] * len(daily.get("time", [])))[i]
+            rain_mm = 0 if rain_mm is None else rain_mm
             
             st.markdown(
                 f"""
@@ -325,7 +354,7 @@ with col1:
                 unsafe_allow_html=True
             )
     else:
-        st.error("Could not load weather data.")
+        st.error(f"Could not load weather data. {weather_data.get('error', '')}")
         
     st.write("")
     
