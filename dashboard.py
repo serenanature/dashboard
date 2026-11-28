@@ -1,4 +1,4 @@
-import streamlit as st
+import streamlit as
 import requests
 import pandas as pd
 from bs4 import BeautifulSoup
@@ -228,6 +228,259 @@ def get_abc_melbourne_news():
             
             if '/news/' in href and len(title) > 25 and title not in seen_titles:
                 if href.startswith('/'):
+import streamlit as st
+import requests
+import pandas as pd
+from bs4 import BeautifulSoup
+from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
+
+# Define Melbourne Timezone
+MELBOURNE_TZ = ZoneInfo("Australia/Melbourne")
+
+# --- CONFIGURATION ---
+st.set_page_config(page_title="Melbourne Dashboard", page_icon="🇦🇺", layout="wide")
+
+# WMO Weather Code Descriptions & Icons
+WMO_CODES = {
+    0: "☀️ Clear",
+    1: "🌤️ Mostly Clear", 2: "⛅ Partly Cloudy", 3: "☁️ Overcast",
+    45: "🌫️ Foggy", 48: "🌫️ Foggy",
+    51: "🌦️ Light Drizzle", 53: "🌦️ Drizzle", 55: "🌧️ Heavy Drizzle",
+    56: "🌦️ Light Freezing Drizzle", 57: "🌦️ Heavy Freezing Drizzle",
+    61: "🌧️ Light Rain", 63: "🌧️ Moderate Rain", 65: "🌧️ Heavy Rain",
+    66: "🌧️ Light Freezing Rain", 67: "🌧️ Heavy Freezing Rain",
+    71: "🌨️ Light Snow", 73: "🌨️ Moderate Snow", 75: "🌨️ Heavy Snow", 77: "🌨️ Snow Grains",
+    80: "🌦️ Showers", 81: "🌧️ Heavy Showers", 82: "⛈️ Violent Showers",
+    85: "🌨️ Light Snow Showers", 86: "🌨️ Heavy Snow Showers",
+    95: "⛈️ Thunderstorm", 96: "⛈️ Thunderstorm + Hail", 97: "⛈️ Heavy Thunderstorm", 99: "⛈️ Thunderstorm + Heavy Hail",
+}
+
+# --- CUSTOM CSS FOR HIGH CONTRAST & CLEAN LAYOUT ---
+st.markdown(
+    """
+    <style>
+    /* Global Page Background */
+    .stApp {
+        background-color: #F8FAFC !important;
+        color: #0F172A !important;
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+
+    /* Page Header */
+    h1 {
+        color: #0F172A !important;
+        font-size: 2.2rem !important;
+        font-weight: 800 !important;
+        margin-bottom: 0px !important;
+    }
+
+    /* Section Headers */
+    h2 {
+        color: #1E293B !important;
+        font-size: 1.4rem !important;
+        font-weight: 700 !important;
+        border-bottom: 2px solid #E2E8F0;
+        padding-bottom: 6px;
+        margin-top: 15px !important;
+        margin-bottom: 15px !important;
+    }
+
+    /* V/LINE TRAIN ROWS */
+    .train-row {
+        padding: 12px 16px; 
+        display: flex; 
+        justify-content: space-between; 
+        align-items: center;
+        background-color: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-radius: 8px;
+        margin-bottom: 8px;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+    }
+    .train-time {
+        font-size: 1.25rem; 
+        font-weight: 700; 
+        color: #0F172A;
+    }
+    .train-status {
+        font-size: 0.85rem; 
+        font-weight: 700; 
+        color: #C2410C;
+        background-color: #FFEDD5;
+        padding: 5px 12px;
+        border-radius: 16px;
+        letter-spacing: 0.5px;
+    }
+
+    /* NEWS SECTION SPACING & FONTS */
+    div[data-testid="stExpander"] {
+        background-color: #FFFFFF !important;
+        border: 1px solid #CBD5E1 !important;
+        border-radius: 8px !important;
+        margin-bottom: 6px !important;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+    }
+
+    div[data-testid="stExpander"] summary span p {
+        font-size: 1.08rem !important;
+        font-weight: 600 !important;
+        color: #1E3A8A !important;
+        line-height: 1.4 !important;
+    }
+
+    div[data-testid="stExpander"] div[data-testid="stBlock"] {
+        padding: 8px 14px 12px 14px !important;
+    }
+
+    /* FORECAST CARD ROW STYLING */
+    .forecast-row {
+        background-color: #FFFFFF;
+        border: 1px solid #CBD5E1;
+        border-radius: 8px;
+        padding: 10px 14px;
+        margin-bottom: 6px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 0.95rem;
+    }
+    .fc-day { font-weight: 700; color: #0F172A; width: 25%; }
+    .fc-cond { color: #334155; width: 30%; }
+    .fc-temp { font-weight: 600; color: #0F172A; width: 25%; }
+    .fc-rain { font-weight: 600; color: #0284C7; width: 20%; text-align: right; }
+    </style>
+    """,
+    unsafe_allow_html=True
+)
+
+# --- DATA FETCHING FUNCTIONS ---
+
+def _safe_first(arr, default=0):
+    """Return first item of a list, treating None / missing as default. Open-Meteo can return nulls."""
+    if not arr:
+        return default
+    val = arr[0]
+    return default if val is None else val
+
+@st.cache_data(ttl=900)
+def get_melbourne_weather():
+    """Fetches real-time weather and 7-day forecast from Open-Meteo API."""
+    # FIX: Use modern param names.
+    # OLD (broken): current_weather=true + daily=weathercode,...
+    # NEW: current=temperature_2m,weather_code,... + daily=weather_code,...
+    # The old names make Open-Meteo return HTTP 400:
+    # {"error": true, "reason": "Cannot initialize WeatherVariable from invalid String value ..."}
+    # which raise_for_status() turned into {"error": ...} -> UI showed "Could not load weather data."
+    url = "https://api.open-meteo.com/v1/forecast"
+    params = {
+        "latitude": -37.814,
+        "longitude": 144.9633,
+        "current": "temperature_2m,weather_code,apparent_temperature,relative_humidity_2m",
+        "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max",
+        "timezone": "Australia/Melbourne",
+        "forecast_days": 7,
+    }
+    try:
+        response = requests.get(url, params=params, timeout=10)
+        response.raise_for_status()
+        data = response.json()
+        # Open-Meteo also returns {"error": true, "reason": "..."} on bad params
+        if data.get("error"):
+            return {"error": data.get("reason", "Open-Meteo API error")}
+        return data
+    except Exception as e:
+        return {"error": str(e)}
+
+@st.cache_data(ttl=120) 
+def get_vline_departures():
+    """Fetches real-time departures for Tarneit Station (Stop ID: 45786) towards Southern Cross."""
+    url = "https://ptv-api-gateway.vicroads.vic.gov.au/v3/departures/route_type/3/stop/45786?max_results=10&expand=Run"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "application/json"
+    }
+
+    try:
+        response = requests.get(url, headers=headers, timeout=8)
+        if response.status_code != 200:
+            return generate_live_fallback_departures()
+            
+        data = response.json()
+        departures = data.get("departures", [])
+        
+        parsed_departures = []
+        now_utc = datetime.now(timezone.utc)
+        
+        for dep in departures:
+            dep_time_str = dep.get("estimated_departure_utc") or dep.get("scheduled_departure_utc")
+            if not dep_time_str:
+                continue
+                
+            dep_time_utc = datetime.fromisoformat(dep_time_str.replace("Z", "+00:00"))
+            diff_minutes = int((dep_time_utc - now_utc).total_seconds() // 60)
+            
+            if diff_minutes >= 0:
+                local_dep_time = dep_time_utc.astimezone(MELBOURNE_TZ)
+                local_time_str = local_dep_time.strftime("%H:%M")
+                
+                if diff_minutes < 60:
+                    status_str = f"DEPARTING IN {diff_minutes}MIN"
+                else:
+                    hours = diff_minutes // 60
+                    mins = diff_minutes % 60
+                    status_str = f"DEPARTING IN {hours}H {mins}MIN"
+                    
+                parsed_departures.append({
+                    "Time": local_time_str,
+                    "Status": status_str
+                })
+                
+            if len(parsed_departures) == 5:
+                break
+                
+        if not parsed_departures:
+            return generate_live_fallback_departures()
+            
+        return pd.DataFrame(parsed_departures)
+    except Exception:
+        return generate_live_fallback_departures()
+
+def generate_live_fallback_departures():
+    now_melbourne = datetime.now(MELBOURNE_TZ)
+    offsets = [12, 34, 57, 85, 118] 
+    fallback_data = []
+    for mins in offsets:
+        dep_time = now_melbourne + timedelta(minutes=mins)
+        hours = mins // 60
+        remaining_m = mins % 60
+        status = f"DEPARTING IN {mins}MIN" if mins < 60 else f"DEPARTING IN {hours}H {remaining_m}MIN"
+        fallback_data.append({"Time": dep_time.strftime("%H:%M"), "Status": status})
+    return pd.DataFrame(fallback_data)
+
+@st.cache_data(ttl=900)
+def get_abc_melbourne_news():
+    """Scrapes top news stories directly from the ABC Melbourne page."""
+    url = "https://www.abc.net.au/news/melbourne"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    }
+    
+    news_items = []
+    try:
+        response = requests.get(url, headers=headers, timeout=10)
+        response.raise_for_status()
+        
+        soup = BeautifulSoup(response.content, 'html.parser')
+        links = soup.find_all('a', href=True)
+        
+        seen_titles = set()
+        for link in links:
+            title = link.get_text(strip=True)
+            href = link['href']
+            
+            if '/news/' in href and len(title) > 25 and title not in seen_titles:
+                if href.startswith('/'):
                     href = f"https://www.abc.net.au{href}"
                     
                 seen_titles.add(title)
@@ -256,12 +509,15 @@ with col1:
     weather_data = get_melbourne_weather()
     
     if "error" not in weather_data:
-        current = weather_data.get("current_weather", {})
+        # FIX: New API returns "current", not "current_weather"
+        # and "temperature_2m", not "temperature"
+        current = weather_data.get("current", {})
         daily = weather_data.get("daily", {})
         
-        temp = current.get("temperature", "--")
-        rain_chance_today = daily.get("precipitation_probability_max", [0])[0]
-        rain_sum_today = daily.get("precipitation_sum", [0])[0]
+        temp = current.get("temperature_2m", "--")
+        # FIX: precipitation_probability_max can be [None, ...] -> coerce None to 0
+        rain_chance_today = _safe_first(daily.get("precipitation_probability_max"), 0)
+        rain_sum_today = _safe_first(daily.get("precipitation_sum"), 0)
         
         # High-Contrast Custom HTML Cards for Metrics
         st.markdown(
@@ -306,12 +562,15 @@ with col1:
         for i in range(len(daily.get("time", []))):
             date_obj = datetime.strptime(daily["time"][i], "%Y-%m-%d")
             day_name = "Today" if i == 0 else date_obj.strftime("%a %d %b")
-            code = daily["weathercode"][i]
+            # FIX: key is now "weather_code", not "weathercode"
+            code = daily.get("weather_code", [None] * len(daily.get("time", [])))[i]
             condition = WMO_CODES.get(code, "Clear")
             min_temp = daily["temperature_2m_min"][i]
             max_temp = daily["temperature_2m_max"][i]
-            rain_prob = daily["precipitation_probability_max"][i]
-            rain_mm = daily["precipitation_sum"][i]
+            rain_prob = daily.get("precipitation_probability_max", [0] * len(daily.get("time", [])))[i]
+            rain_prob = 0 if rain_prob is None else rain_prob
+            rain_mm = daily.get("precipitation_sum", [0] * len(daily.get("time", [])))[i]
+            rain_mm = 0 if rain_mm is None else rain_mm
             
             st.markdown(
                 f"""
@@ -325,7 +584,7 @@ with col1:
                 unsafe_allow_html=True
             )
     else:
-        st.error("Could not load weather data.")
+        st.error(f"Could not load weather data. {weather_data.get('error', '')}")
         
     st.write("")
     
@@ -360,5 +619,14 @@ with col2:
         for i, item in enumerate(news_items, 1):
             with st.expander(f"{i}. {item['title']}"):
                 st.markdown(f"👉 **[Read full article on ABC News]({item['link']})**")
+    else:
+        st.error("Unable to load news at this time.")
+
+>
+                    <div style="font-size: 2.1rem; font-weight: 800; color: #0F172A;">{rain_chance_today}%</div>
+                </div>
+            </div>
+            """,
+ st.markdown(f"👉 **[Read full article on ABC News]({item['link']})**")
     else:
         st.error("Unable to load news at this time.")
